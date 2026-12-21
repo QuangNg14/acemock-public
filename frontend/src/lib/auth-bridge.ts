@@ -1,6 +1,7 @@
 // Bridges the Clerk session token into the plain fetch-based API client without
 // forcing every caller to be a Clerk-aware component. In dev mode (no Clerk) the
-// getter stays null and requests go out unauthenticated (backend uses a dev user).
+// getter stays null and requests go out unauthenticated (backend uses a dev user
+// when ENVIRONMENT=development).
 
 let tokenGetter: (() => Promise<string | null>) | null = null;
 

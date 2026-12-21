@@ -13,3 +13,8 @@ SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSe
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     async with SessionLocal() as session:
         yield session
+
+
+async def release_connection(db: AsyncSession) -> None:
+    """End the open transaction so a slow LLM call does not hold a pooled connection."""
+    await db.commit()

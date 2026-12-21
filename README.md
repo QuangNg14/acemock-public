@@ -26,7 +26,7 @@ Monorepo mirroring the proven HireReady stack, tuned for the **cheapest viable 2
 - **Voice:** **ElevenLabs Flash** TTS + **Groq Whisper** STT (browser Web Speech API as the free default), a decoupled pipeline far cheaper than Realtime APIs
 - **Auth:** Clerk (JWKS-verified) - **Payments:** Stripe (hosted Checkout + Portal, idempotent webhook) - **Storage:** Postgres/pgvector + Cloudflare R2
 
-Everything degrades gracefully: with no keys the app still runs (offline LLM stub, browser voice fallback, dev anonymous user, billing disabled). You only fill env vars.
+Everything degrades gracefully: with `ENVIRONMENT=development` and no keys the app still runs (offline LLM stub, browser voice fallback, dev anonymous user, billing disabled). You only fill env vars.
 
 See [`docs/architecture.md`](docs/architecture.md), [`docs/product-spec.md`](docs/product-spec.md) and [`docs/cost-and-stack.md`](docs/cost-and-stack.md).
 

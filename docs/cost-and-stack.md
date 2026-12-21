@@ -1,6 +1,6 @@
 # AceMock - Cost & Stack Decisions
 
-This app is built to run on the cheapest viable stack in 2026. Every paid dependency degrades gracefully: with no keys the app still runs (offline LLM stub, browser voice, dev anonymous user, billing disabled).
+This app is built to run on the cheapest viable stack in 2026. Every paid dependency degrades gracefully: with `ENVIRONMENT=development` and no keys the app still runs (offline LLM stub, browser voice, dev anonymous user, billing disabled).
 
 ## LLM (text)
 Researched mid-2026 pricing (per million tokens):
@@ -26,7 +26,7 @@ Researched mid-2026 pricing (per million tokens):
 OpenAI `text-embedding-3-small` ($0.02 / M) by default, configurable via `EMBEDDING_BASE_URL` to point at Gemini's free-tier embeddings. Optional; seeding works without it.
 
 ## Auth & Billing
-- **Clerk** for auth: verified server-side via JWKS (no per-request Clerk API calls = no added latency or cost). Dev mode (no keys) uses a persistent anonymous user so the app is fully usable before keys are added.
+- **Clerk** for auth: verified server-side via JWKS (no per-request Clerk API calls = no added latency or cost). Dev mode (`ENVIRONMENT=development`, no keys) uses a persistent anonymous user so the app is fully usable before keys are added.
 - **Stripe** for billing: hosted Checkout + Customer Portal (no Stripe.js bundle, no PCI surface). Webhook is idempotent via a `stripe_events` table.
 
 ## Net effect

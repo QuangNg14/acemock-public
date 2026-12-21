@@ -1,8 +1,13 @@
 import uuid
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.base import Difficulty, QuantCategory, Round, Track
+
+# Caps match the column sizes, and bound what each request can cost in LLM/voice usage.
+CompanyName = Annotated[str, Field(min_length=1, max_length=120)]
+LongText = Annotated[str, Field(max_length=5000)]
 
 
 class QuestionOut(BaseModel):
@@ -21,7 +26,7 @@ class QuestionOut(BaseModel):
 
 
 class StartMockIn(BaseModel):
-    company: str
+    company: CompanyName
     track: Track = Track.swe
     round: Round = Round.coding
     question_id: uuid.UUID | None = None
@@ -47,7 +52,7 @@ class MockSessionOut(BaseModel):
 
 
 class MessageIn(BaseModel):
-    content: str
+    content: str = Field(min_length=1, max_length=8000)
 
 
 class ScorecardOut(BaseModel):
@@ -59,12 +64,12 @@ class ScorecardOut(BaseModel):
 
 
 class StoryIn(BaseModel):
-    title: str
-    situation: str
-    task: str
-    action: str
-    result: str
-    target_companies: list[str] = []
+    title: str = Field(max_length=200)
+    situation: LongText
+    task: LongText
+    action: LongText
+    result: LongText
+    target_companies: list[Annotated[str, Field(max_length=120)]] = Field([], max_length=20)
 
 
 class StoryOut(BaseModel):
@@ -76,9 +81,9 @@ class StoryOut(BaseModel):
 
 class DrillIn(BaseModel):
     story_id: uuid.UUID
-    company: str
-    value_probed: str
-    answer: str
+    company: str = Field(max_length=120)
+    value_probed: str = Field(max_length=160)
+    answer: str = Field(max_length=8000)
 
 
 class DrillOut(BaseModel):
@@ -101,8 +106,8 @@ class QuantDrillOut(BaseModel):
 
 class QuantAttemptIn(BaseModel):
     drill_id: uuid.UUID
-    response: str
-    elapsed_seconds: float | None = None
+    response: LongText
+    elapsed_seconds: float | None = Field(None, ge=0, le=86_400)
 
 
 class QuantAttemptOut(BaseModel):
@@ -112,11 +117,11 @@ class QuantAttemptOut(BaseModel):
 
 
 class TTSIn(BaseModel):
-    text: str
+    text: str = Field(min_length=1, max_length=2500)
 
 
 class CheckoutIn(BaseModel):
-    plan: str = "pro"
+    plan: Literal["pro", "quant"] = "pro"
 
 
 class CheckoutOut(BaseModel):

@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -21,6 +22,10 @@ LLM_PRESETS: dict[str, dict[str, str]] = {
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # "development" enables a shared local user when Clerk is unset. The default is
+    # production so that a deployment missing its Clerk vars rejects requests.
+    environment: Literal["development", "production"] = "production"
 
     database_url: str = "postgresql+asyncpg://acemock:acemock@localhost:5432/acemock"
 
@@ -47,7 +52,7 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     groq_stt_model: str = "whisper-large-v3-turbo"
 
-    # Auth (Clerk). When unset, the app runs in dev mode with an anonymous user.
+    # Auth (Clerk). Required unless environment is "development".
     clerk_secret_key: str = ""
     clerk_jwks_url: str = ""
     clerk_issuer: str = ""

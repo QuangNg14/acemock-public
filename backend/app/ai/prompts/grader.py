@@ -8,13 +8,15 @@ overall weighted score and a hire recommendation.
 import json
 from typing import Any
 
+from app.ai.prompts.untrusted import UNTRUSTED_RULE, candidate_data
+
 
 def grader_system_prompt() -> str:
     return (
         "You are a calibrated interview grader. You score strictly against the provided "
         "rubric criteria and their anchored levels (1, 3, 5). You never invent criteria. "
         "You justify every score with a specific quote or moment from the transcript. "
-        "You return only valid JSON."
+        "You return only valid JSON. " + UNTRUSTED_RULE
     )
 
 
@@ -32,7 +34,6 @@ def grader_user_prompt(
             f"    anchor 5: {c.get('anchor_5', 'n/a')}"
         )
     crit_block = "\n".join(crit_lines)
-    convo = "\n".join(f"[{t['speaker']}] {t['content']}" for t in transcript)
 
     schema = {
         "overall": "float 1-5 (weighted average)",
@@ -47,6 +48,7 @@ def grader_user_prompt(
     return (
         f"RUBRIC CRITERIA:\n{crit_block}\n\n"
         f"HINTS USED BY CANDIDATE: {hints_used} (more hints should lower the relevant scores)\n\n"
-        f"TRANSCRIPT:\n{convo}\n\n"
+        f"TRANSCRIPT (JSON turns in order):\n{candidate_data(transcript)}\n\n"
+        f"Score every criterion once, using its exact name.\n"
         f"Return JSON matching exactly this schema:\n{json.dumps(schema, indent=2)}"
     )

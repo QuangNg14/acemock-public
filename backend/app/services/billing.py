@@ -19,7 +19,8 @@ PLAN_PRICES = {
 
 
 def configured() -> bool:
-    return bool(settings.stripe_secret_key)
+    # Without the webhook secret, event signatures could be forged by anyone.
+    return bool(settings.stripe_secret_key and settings.stripe_webhook_secret)
 
 
 def _client():
@@ -30,7 +31,8 @@ def _client():
 
 
 def create_checkout(user: User, plan: str) -> str:
-    price_id = PLAN_PRICES.get(plan, PLAN_PRICES["pro"])()
+    price = PLAN_PRICES.get(plan)
+    price_id = price() if price else ""
     if not price_id:
         raise ValueError(f"No Stripe price configured for plan '{plan}'")
     stripe = _client()
@@ -74,7 +76,10 @@ async def handle_event(db: AsyncSession, event: dict) -> None:
     obj = event["data"]["object"]
 
     if event_type == "checkout.session.completed":
-        await _grant(db, obj.get("client_reference_id"), obj.get("customer"), is_pro=True)
+        # Delayed payment methods complete checkout unpaid; the later
+        # subscription.updated event grants access once the payment clears.
+        paid = obj.get("payment_status") in {"paid", "no_payment_required"}
+        await _link_customer(db, obj.get("client_reference_id"), obj.get("customer"), paid)
     elif event_type in {"customer.subscription.updated", "customer.subscription.created"}:
         active = obj.get("status") in {"active", "trialing"}
         await _grant_by_customer(db, obj.get("customer"), is_pro=active)
@@ -85,7 +90,9 @@ async def handle_event(db: AsyncSession, event: dict) -> None:
     await db.commit()
 
 
-async def _grant(db: AsyncSession, user_id: str | None, customer: str | None, is_pro: bool) -> None:
+async def _link_customer(
+    db: AsyncSession, user_id: str | None, customer: str | None, paid: bool
+) -> None:
     if not user_id:
         return
     import uuid
@@ -93,7 +100,8 @@ async def _grant(db: AsyncSession, user_id: str | None, customer: str | None, is
     user = await db.get(User, uuid.UUID(user_id))
     if user is None:
         return
-    user.is_pro = is_pro
+    if paid:
+        user.is_pro = True
     if customer:
         user.stripe_customer_id = customer
 

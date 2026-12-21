@@ -1,4 +1,5 @@
 import json
+import logging
 import uuid
 from datetime import UTC, datetime
 
@@ -6,9 +7,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
-from app.db import get_db
+from app.db import get_db, release_connection
 from app.models.base import SessionStatus, Speaker
 from app.models.mock_session import MockSession, MockTurn, Scorecard
 from app.models.question import Question
@@ -22,14 +24,19 @@ from app.schemas.dto import (
     TurnOut,
 )
 from app.services import grader, interviewer
-from app.services.auth import current_user_optional
+from app.services.auth import require_user
+from app.services.rate_limit import limit_llm
 
+logger = logging.getLogger(__name__)
 settings = get_settings()
 router = APIRouter(prefix="/mock", tags=["mock"])
 
+# Each reply resends the whole transcript, so an endless session gets steadily costlier.
+_MAX_TURNS = 120
 
-async def _enforce_free_limit(db: AsyncSession, user: User | None) -> None:
-    if user is None or user.is_pro:
+
+async def _enforce_free_limit(db: AsyncSession, user: User) -> None:
+    if user.is_pro:
         return
     start = datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     count = (
@@ -46,10 +53,10 @@ async def _enforce_free_limit(db: AsyncSession, user: User | None) -> None:
         )
 
 
-async def _load_session(db: AsyncSession, session_id: uuid.UUID) -> MockSession:
+async def _load_session(db: AsyncSession, session_id: uuid.UUID, user: User) -> MockSession:
     stmt = (
         select(MockSession)
-        .where(MockSession.id == session_id)
+        .where(MockSession.id == session_id, MockSession.user_id == user.id)
         .options(selectinload(MockSession.turns), selectinload(MockSession.scorecard))
     )
     session = (await db.execute(stmt)).scalar_one_or_none()
@@ -81,10 +88,10 @@ def _serialize(session: MockSession, question: Question | None) -> MockSessionOu
     )
 
 
-@router.post("/start", response_model=MockSessionOut)
+@router.post("/start", response_model=MockSessionOut, dependencies=[Depends(limit_llm)])
 async def start_mock(
     body: StartMockIn,
-    user: User | None = Depends(current_user_optional),
+    user: User = Depends(require_user),
     db: AsyncSession = Depends(get_db),
 ) -> MockSessionOut:
     await _enforce_free_limit(db, user)
@@ -102,49 +109,68 @@ async def start_mock(
         raise HTTPException(status_code=404, detail="no question available for that company/track")
 
     session = MockSession(
-        company=body.company,
+        # The company goes into the interviewer's system prompt, so it must come from the bank.
+        company=question.company,
         track=body.track,
         round=body.round,
         question_id=question.id,
-        user_id=user.id if user else None,
+        user_id=user.id,
     )
     rubric = await _pick_rubric(db, session)
     if rubric:
         session.rubric_id = rubric.id
 
-    opening = interviewer.opening_turn(session, question, rubric)
+    await release_connection(db)
+    opening = await run_in_threadpool(interviewer.opening_turn, session, question, rubric)
     session.turns = [
         MockTurn(position=0, speaker=Speaker.interviewer, content=opening, is_hint=False)
     ]
+    # Recount under a row lock so parallel starts cannot all pass the check above.
+    await db.execute(select(User.id).where(User.id == user.id).with_for_update())
+    await _enforce_free_limit(db, user)
     db.add(session)
     await db.commit()
     return _serialize(session, question)
 
 
 @router.get("/{session_id}", response_model=MockSessionOut)
-async def get_mock(session_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> MockSessionOut:
-    session = await _load_session(db, session_id)
+async def get_mock(
+    session_id: uuid.UUID,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+) -> MockSessionOut:
+    session = await _load_session(db, session_id, user)
     question = await db.get(Question, session.question_id) if session.question_id else None
     return _serialize(session, question)
 
 
-@router.post("/{session_id}/message", response_model=MockSessionOut)
+@router.post(
+    "/{session_id}/message", response_model=MockSessionOut, dependencies=[Depends(limit_llm)]
+)
 async def post_message(
-    session_id: uuid.UUID, body: MessageIn, db: AsyncSession = Depends(get_db)
+    session_id: uuid.UUID,
+    body: MessageIn,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
 ) -> MockSessionOut:
-    session = await _load_session(db, session_id)
+    session = await _load_session(db, session_id, user)
     if session.status != SessionStatus.active:
         raise HTTPException(status_code=409, detail="session is not active")
+    if len(session.turns) >= _MAX_TURNS:
+        raise HTTPException(status_code=409, detail="This interview is full. Finish and grade it.")
 
     question = await db.get(Question, session.question_id)
     rubric = await _pick_rubric(db, session)
     transcript = sorted(session.turns, key=lambda t: t.position)
     next_pos = len(transcript)
 
+    await release_connection(db)
+    reply, is_hint = await run_in_threadpool(
+        interviewer.next_turn, session, question, rubric, transcript, body.content
+    )
     session.turns.append(
         MockTurn(position=next_pos, speaker=Speaker.candidate, content=body.content, is_hint=False)
     )
-    reply, is_hint = interviewer.next_turn(session, question, rubric, transcript, body.content)
     if is_hint:
         session.hints_used += 1
     session.turns.append(
@@ -156,15 +182,37 @@ async def post_message(
     return _serialize(session, question)
 
 
-@router.post("/{session_id}/grade", response_model=ScorecardOut)
-async def grade_mock(session_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> ScorecardOut:
-    session = await _load_session(db, session_id)
+def _serialize_card(card: Scorecard) -> ScorecardOut:
+    return ScorecardOut(
+        overall=card.overall,
+        recommendation=card.recommendation,
+        breakdown=json.loads(card.breakdown),
+        strengths=card.strengths,
+        improvements=card.improvements,
+    )
+
+
+@router.post("/{session_id}/grade", response_model=ScorecardOut, dependencies=[Depends(limit_llm)])
+async def grade_mock(
+    session_id: uuid.UUID,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+) -> ScorecardOut:
+    session = await _load_session(db, session_id, user)
+    # A graded session takes no more messages, so grading again would only cost money.
+    if session.status == SessionStatus.graded and session.scorecard:
+        return _serialize_card(session.scorecard)
     rubric = await _pick_rubric(db, session)
     if rubric is None:
         raise HTTPException(status_code=400, detail="no rubric configured for this track/round")
 
     transcript = sorted(session.turns, key=lambda t: t.position)
-    result = grader.grade(rubric, transcript, session.hints_used)
+    await release_connection(db)
+    try:
+        result = await run_in_threadpool(grader.grade, rubric, transcript, session.hints_used)
+    except ValueError as exc:
+        logger.warning("Grading failed for session %s: %s", session.id, exc)
+        raise HTTPException(status_code=502, detail="Grading failed. Please try again.") from exc
 
     card = session.scorecard or Scorecard(session_id=session.id)
     card.overall = result["overall"]
@@ -176,10 +224,4 @@ async def grade_mock(session_id: uuid.UUID, db: AsyncSession = Depends(get_db)) 
     session.status = SessionStatus.graded
     await db.commit()
 
-    return ScorecardOut(
-        overall=card.overall,
-        recommendation=card.recommendation,
-        breakdown=json.loads(card.breakdown),
-        strengths=card.strengths,
-        improvements=card.improvements,
-    )
+    return _serialize_card(card)

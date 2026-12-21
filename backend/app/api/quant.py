@@ -1,17 +1,20 @@
+import re
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.ai.prompts.quant_coach import quant_grader_prompt
-from app.db import get_db
+from app.db import get_db, release_connection
 from app.models.base import QuantCategory
 from app.models.quant import QuantAttempt, QuantDrill
 from app.models.user import User
 from app.schemas.dto import QuantAttemptIn, QuantAttemptOut, QuantDrillOut, SolutionOut
 from app.services import llm
-from app.services.auth import current_user_optional, require_pro
+from app.services.auth import require_pro, require_user
+from app.services.rate_limit import limit_llm
 
 router = APIRouter(prefix="/quant", tags=["quant"])
 
@@ -19,8 +22,8 @@ router = APIRouter(prefix="/quant", tags=["quant"])
 @router.get("/drills", response_model=list[QuantDrillOut])
 async def list_drills(
     category: QuantCategory | None = None,
-    firm: str | None = None,
-    limit: int = Query(20, le=100),
+    firm: str | None = Query(None, max_length=60),
+    limit: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
 ) -> list[QuantDrill]:
     stmt = select(QuantDrill)
@@ -44,10 +47,10 @@ async def get_drill_solution(
     return SolutionOut(answer=drill.answer, solution_steps=drill.solution_steps)
 
 
-@router.post("/attempts", response_model=QuantAttemptOut)
+@router.post("/attempts", response_model=QuantAttemptOut, dependencies=[Depends(limit_llm)])
 async def submit_attempt(
     body: QuantAttemptIn,
-    user: User | None = Depends(current_user_optional),
+    user: User = Depends(require_user),
     db: AsyncSession = Depends(get_db),
 ) -> QuantAttemptOut:
     drill = await db.get(QuantDrill, body.drill_id)
@@ -59,18 +62,22 @@ async def submit_attempt(
     if deterministic is not None:
         correct, feedback, quality = deterministic, _det_feedback(deterministic), None
     else:
-        result = llm.complete_json(
+        await release_connection(db)
+        result = await run_in_threadpool(
+            llm.complete_json,
             system="You grade quant interview answers. Return only JSON.",
             user=quant_grader_prompt(drill.category.value, drill.prompt, reference, body.response),
         )
         correct = bool(result.get("correct", False))
         feedback = result.get("feedback")
         quality = result.get("reasoning_quality")
+        if not user.is_pro and _reveals(reference, feedback, body.response):
+            feedback = _det_feedback(correct)
 
     db.add(
         QuantAttempt(
             drill_id=drill.id,
-            user_id=user.id if user else None,
+            user_id=user.id,
             response=body.response,
             correct=correct,
             elapsed_seconds=body.elapsed_seconds,
@@ -95,6 +102,14 @@ def _exact_match(reference: str, response: str) -> bool | None:
         return _is_integer(resp_num) and int(round(ref_num)) == int(round(resp_num))
     tol = max(1e-4, abs(ref_num) * 0.01)
     return abs(ref_num - resp_num) <= tol
+
+
+def _reveals(reference: str, feedback: str | None, response: str) -> bool:
+    """True when feedback states a Pro-gated answer that the candidate did not give."""
+    if not reference or not feedback:
+        return False
+    pattern = re.compile(rf"(?<!\w){re.escape(reference)}(?!\w)", re.IGNORECASE)
+    return bool(pattern.search(feedback)) and not pattern.search(response)
 
 
 def _is_integer(value: float) -> bool:

@@ -29,8 +29,8 @@ async def list_companies(db: AsyncSession = Depends(get_db)) -> list[dict]:
 async def list_questions(
     company: str | None = None,
     track: Track | None = None,
-    limit: int = Query(20, le=100),
-    offset: int = 0,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
 ) -> list[Question]:
     stmt = select(Question)

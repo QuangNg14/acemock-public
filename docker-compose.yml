@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: acemock
       POSTGRES_DB: acemock
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - acemock_pg:/var/lib/postgresql/data
     healthcheck:
@@ -21,7 +21,7 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://acemock:acemock@db:5432/acemock
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       db:
         condition: service_healthy

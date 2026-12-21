@@ -3,37 +3,48 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.ai.prompts.behavioral_coach import behavioral_grader_prompt, value_mapping_prompt
-from app.db import get_db
+from app.db import get_db, release_connection
 from app.models.behavioral import BehavioralDrill, BehavioralStory
 from app.models.user import User
 from app.schemas.dto import DrillIn, DrillOut, StoryIn, StoryOut
 from app.services import llm
-from app.services.auth import current_user_optional
+from app.services.auth import require_user
+from app.services.rate_limit import limit_llm
 
 router = APIRouter(prefix="/behavioral", tags=["behavioral"])
+
+
+async def _load_story(db: AsyncSession, story_id: uuid.UUID, user: User) -> BehavioralStory:
+    story = await db.get(BehavioralStory, story_id)
+    if story is None or story.user_id != user.id:
+        raise HTTPException(status_code=404, detail="story not found")
+    return story
 
 
 def _story_text(s: StoryIn) -> str:
     return f"S: {s.situation}\nT: {s.task}\nA: {s.action}\nR: {s.result}"
 
 
-@router.post("/stories", response_model=StoryOut)
+@router.post("/stories", response_model=StoryOut, dependencies=[Depends(limit_llm)])
 async def create_story(
     body: StoryIn,
-    user: User | None = Depends(current_user_optional),
+    user: User = Depends(require_user),
     db: AsyncSession = Depends(get_db),
 ) -> StoryOut:
     company = body.target_companies[0] if body.target_companies else "a top tech company"
-    mapping = llm.complete_json(
+    await release_connection(db)
+    mapping = await run_in_threadpool(
+        llm.complete_json,
         system="You map STAR stories to company values. Return only JSON.",
         user=value_mapping_prompt(company, _story_text(body)),
     )
     mapped = mapping.get("items", mapping if isinstance(mapping, list) else [])
 
     story = BehavioralStory(
-        user_id=user.id if user else None,
+        user_id=user.id,
         title=body.title,
         situation=body.situation,
         task=body.task,
@@ -53,14 +64,18 @@ async def create_story(
     )
 
 
-@router.post("/drills", response_model=DrillOut)
-async def grade_drill(body: DrillIn, db: AsyncSession = Depends(get_db)) -> DrillOut:
-    story = await db.get(BehavioralStory, body.story_id)
-    if story is None:
-        raise HTTPException(status_code=404, detail="story not found")
+@router.post("/drills", response_model=DrillOut, dependencies=[Depends(limit_llm)])
+async def grade_drill(
+    body: DrillIn,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+) -> DrillOut:
+    story = await _load_story(db, body.story_id, user)
 
     question = f"Tell me about a time you demonstrated {body.value_probed}."
-    result = llm.complete_json(
+    await release_connection(db)
+    result = await run_in_threadpool(
+        llm.complete_json,
         system="You are a strict behavioral interviewer. Return only JSON.",
         user=behavioral_grader_prompt(body.company, body.value_probed, question, body.answer),
     )
@@ -89,10 +104,12 @@ async def grade_drill(body: DrillIn, db: AsyncSession = Depends(get_db)) -> Dril
 
 
 @router.get("/stories/{story_id}", response_model=StoryOut)
-async def get_story(story_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> StoryOut:
-    story = await db.get(BehavioralStory, story_id)
-    if story is None:
-        raise HTTPException(status_code=404, detail="story not found")
+async def get_story(
+    story_id: uuid.UUID,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+) -> StoryOut:
+    story = await _load_story(db, story_id, user)
     return StoryOut(
         id=story.id,
         title=story.title,

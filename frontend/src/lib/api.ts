@@ -12,6 +12,8 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
+  if (res.status === 401) throw new Error("Please sign in to use this feature.");
+  if (res.status === 429) throw new Error("Too many requests. Please wait a minute and try again.");
   if (!res.ok) {
     const detail = await res.text();
     throw new Error(`${res.status}: ${detail}`);
