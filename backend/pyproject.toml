@@ -4,6 +4,10 @@ version = "0.1.0"
 description = "AceMock backend - AI mock-interview platform with rubric grading"
 requires-python = ">=3.11"
 
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"

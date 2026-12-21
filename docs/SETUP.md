@@ -4,11 +4,11 @@ This is the exact, end-to-end guide to make AceMock fully functional: every serv
 
 ## How the app degrades (what you need vs. what is optional)
 
-The app runs with **zero keys** (offline LLM stub, browser voice, dev anonymous user, billing disabled). Each key unlocks real functionality:
+With `ENVIRONMENT=development` (already set in `.env.example`) the app runs with **zero keys** (offline LLM stub, browser voice, dev anonymous user, billing disabled). Each key unlocks real functionality:
 
 | You want | You must configure |
 |----------|--------------------|
-| App to run at all | `DATABASE_URL` only |
+| App to run locally | `DATABASE_URL` and `ENVIRONMENT=development` |
 | Real interviewer + grading quality | LLM key (`LLM_API_KEY`, default DeepSeek) |
 | Semantic "similar questions" search | `EMBEDDING_API_KEY` |
 | Spoken interviewer (voice output) | `ELEVENLABS_API_KEY` |
@@ -33,7 +33,7 @@ You need Postgres with the `pgvector` extension.
 ```bash
 docker run -d --name acemock-db \
   -e POSTGRES_USER=acemock -e POSTGRES_PASSWORD=acemock -e POSTGRES_DB=acemock \
-  -p 5432:5432 pgvector/pgvector:pg16
+  -p 127.0.0.1:5432:5432 pgvector/pgvector:pg16
 ```
 `DATABASE_URL=postgresql+asyncpg://acemock:acemock@localhost:5432/acemock`
 
@@ -144,7 +144,8 @@ Without this, "Voice mode" still works using the free browser `speechSynthesis` 
 3. **Frontend API URL** (same page, "Show API URLs" / "Frontend API"): looks like `https://<your-slug>.clerk.accounts.dev`.
    - Backend `CLERK_ISSUER=https://<your-slug>.clerk.accounts.dev`
    - Backend `CLERK_JWKS_URL=https://<your-slug>.clerk.accounts.dev/.well-known/jwks.json`
-4. Backend enforces auth only when BOTH `CLERK_ISSUER` and `CLERK_JWKS_URL` are set. Until then it uses a dev anonymous user.
+4. Backend auth needs BOTH `CLERK_ISSUER` and `CLERK_JWKS_URL`. Without them, signed-in endpoints return 401, unless `ENVIRONMENT=development`, which uses a dev anonymous user.
+5. The backend accepts only tokens issued to `FRONTEND_ORIGIN`, so it must match the URL users open.
 
 How it wires together: the frontend mounts `ClerkProvider` + `clerkMiddleware` only when the publishable key is present, gets the session token via `useAuth().getToken()`, and the bridge attaches it as `Authorization: Bearer <token>`. The backend verifies that token against Clerk's JWKS (no per-request Clerk API call).
 
@@ -177,6 +178,7 @@ How it wires together: the frontend mounts `ClerkProvider` + `clerkMiddleware` o
 ### `backend/.env`
 | Variable | Required? | Example / default | Purpose |
 |----------|-----------|-------------------|---------|
+| `ENVIRONMENT` | Locally | `production` | `development` allows the shared dev user when Clerk is unset |
 | `DATABASE_URL` | Yes | `postgresql+asyncpg://acemock:acemock@localhost:5432/acemock` | Postgres + pgvector |
 | `LLM_PROVIDER` | For real AI | `deepseek` | deepseek/gemini/groq/openai/together/anthropic |
 | `LLM_API_KEY` | For real AI | `sk-...` | key for the chosen provider (not anthropic) |
@@ -203,7 +205,7 @@ How it wires together: the frontend mounts `ClerkProvider` + `clerkMiddleware` o
 | `BILLING_SUCCESS_URL` | No | `http://localhost:3000/?upgraded=1` | |
 | `BILLING_CANCEL_URL` | No | `http://localhost:3000/pricing` | |
 | `FREE_MONTHLY_MOCKS` | No | `3` | free tier graded-mock cap |
-| `FRONTEND_ORIGIN` | Yes | `http://localhost:3000` | CORS allow-list |
+| `FRONTEND_ORIGIN` | Yes | `http://localhost:3000` | CORS allow-list and accepted Clerk token origin |
 
 ### `frontend/.env.local`
 | Variable | Required? | Example | Purpose |
@@ -232,6 +234,6 @@ API reference: http://localhost:8000/docs
 ## Step 7 - Deploy (optional)
 
 - **Frontend:** Vercel. Set `NEXT_PUBLIC_API_URL` to your deployed API, plus the two Clerk vars.
-- **Backend:** Docker image (`backend/Dockerfile`) on Render/Fly/Azure Container Apps. Set all `backend/.env` vars. Run `alembic upgrade head` on deploy.
+- **Backend:** Docker image (`backend/Dockerfile`) on Render/Fly/Azure Container Apps. Set all `backend/.env` vars, with `ENVIRONMENT=production` (never `development`). Run `alembic upgrade head` on deploy.
 - **Database:** Supabase (managed pgvector).
 - After deploy: update `FRONTEND_ORIGIN`, `BILLING_SUCCESS_URL`, `BILLING_CANCEL_URL`, and the Stripe webhook endpoint URL to your production domains.

@@ -8,9 +8,8 @@ whole app stays runnable end to end (local dev, CI, demos).
 
 import json
 import logging
+import re
 from typing import Any
-
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from app.config import get_settings
 
@@ -18,6 +17,8 @@ logger = logging.getLogger(__name__)
 settings = get_settings()
 
 _TIMEOUT_SECONDS = 60
+# The SDKs retry only transient failures (connection, 408, 409, 429, 5xx).
+_MAX_RETRIES = 2
 
 
 def _has_key() -> bool:
@@ -26,16 +27,14 @@ def _has_key() -> bool:
     return bool(settings.llm_api_key)
 
 
-@retry(
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=2, min=2, max=20),
-    retry=retry_if_exception_type(Exception),
-    reraise=True,
-)
 def _call_anthropic(system: str, user: str, max_tokens: int) -> str:
     import anthropic
 
-    client = anthropic.Anthropic(api_key=settings.anthropic_api_key, timeout=_TIMEOUT_SECONDS)
+    client = anthropic.Anthropic(
+        api_key=settings.anthropic_api_key,
+        timeout=_TIMEOUT_SECONDS,
+        max_retries=_MAX_RETRIES,
+    )
     msg = client.messages.create(
         model=settings.anthropic_model,
         max_tokens=max_tokens,
@@ -45,12 +44,6 @@ def _call_anthropic(system: str, user: str, max_tokens: int) -> str:
     return msg.content[0].text
 
 
-@retry(
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=2, min=2, max=20),
-    retry=retry_if_exception_type(Exception),
-    reraise=True,
-)
 def _call_openai_compatible(system: str, user: str, max_tokens: int) -> str:
     from openai import OpenAI
 
@@ -59,6 +52,7 @@ def _call_openai_compatible(system: str, user: str, max_tokens: int) -> str:
         api_key=settings.llm_api_key,
         base_url=resolved["base_url"],
         timeout=_TIMEOUT_SECONDS,
+        max_retries=_MAX_RETRIES,
     )
     resp = client.chat.completions.create(
         model=resolved["model"],
@@ -128,25 +122,18 @@ def _offline_stub(system: str, user: str) -> str:
         )
 
     if "grader" in s or "rubric criteria" in u:
+        criteria = re.findall(r"^- (.+?) \(weight ", user, flags=re.MULTILINE)
         return json.dumps(
             {
                 "overall": 3.4,
                 "recommendation": "lean_yes",
                 "breakdown": [
                     {
-                        "criterion": "Problem Solving",
+                        "criterion": name,
                         "score": 3.5,
-                        "weight": 3.0,
-                        "justification": (
-                            "Reached a working approach but needed a nudge on complexity."
-                        ),
-                    },
-                    {
-                        "criterion": "Communication",
-                        "score": 3.0,
-                        "weight": 2.0,
-                        "justification": "Thought aloud but skipped edge-case discussion.",
-                    },
+                        "justification": "Offline placeholder score: no LLM key is configured.",
+                    }
+                    for name in criteria
                 ],
                 "strengths": "Clear final solution; solid data-structure choice.",
                 "improvements": "State complexity up front and enumerate edge cases before coding.",

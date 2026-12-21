@@ -50,8 +50,8 @@ POST /mock/{id}/grade    rubric-grade transcript -> persist + return scorecard
 ## Auth (Clerk)
 `services/auth.py` exposes `current_user_optional`, `require_user`, and `require_pro`
 dependencies. Tokens are verified locally against Clerk's JWKS (no per-request Clerk
-API call). When Clerk env vars are unset the app runs in dev mode with a persistent
-anonymous user, so every endpoint stays usable. The frontend bridges the Clerk token
+API call). When Clerk env vars are unset, signed-in endpoints return
+401, except with `ENVIRONMENT=development`, which uses a persistent anonymous user. The frontend bridges the Clerk token
 into the fetch client via `lib/auth-bridge.ts` + `components/TokenBridge.tsx`, and only
 mounts `ClerkProvider`/`clerkMiddleware` when a publishable key is present.
 

@@ -3,7 +3,11 @@
 import json
 import logging
 
-from app.ai.prompts.interviewer import interviewer_system_prompt, opening_turn_prompt
+from app.ai.prompts.interviewer import (
+    interviewer_system_prompt,
+    next_turn_prompt,
+    opening_turn_prompt,
+)
 from app.models.mock_session import MockSession, MockTurn
 from app.models.question import Question
 from app.models.rubric import Rubric
@@ -53,15 +57,13 @@ def next_turn(
     candidate turns (short, low-progress messages).
     """
     is_hint = _should_hint(transcript, candidate_message)
-    history = "\n".join(f"[{t.speaker.value}] {t.content}" for t in transcript)
-    directive = (
-        "The candidate is stuck. Release ONLY the next unused rung of the hint ladder, "
-        "phrased as a natural nudge."
-        if is_hint
-        else "Continue the interview: probe, challenge an assumption, or move to the next sub-step."
+    turns = [{"speaker": t.speaker.value, "content": t.content} for t in transcript]
+    turns.append({"speaker": "candidate", "content": candidate_message})
+    text = llm.complete(
+        system=_system(session, question, rubric),
+        user=next_turn_prompt(turns, release_hint=is_hint),
+        max_tokens=260,
     )
-    user = f"TRANSCRIPT SO FAR:\n{history}\n\n[candidate] {candidate_message}\n\n{directive}"
-    text = llm.complete(system=_system(session, question, rubric), user=user, max_tokens=260)
     return text, is_hint
 
 

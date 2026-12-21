@@ -1,8 +1,7 @@
 """Clerk authentication via JWKS-verified session tokens.
 
-When Clerk is not configured the app runs in dev mode with a persistent anonymous
-user, so every endpoint stays usable locally. Once CLERK_JWKS_URL and CLERK_ISSUER
-are set, bearer tokens are cryptographically verified and users are upserted.
+With ENVIRONMENT=development and no Clerk config, every request uses one shared local
+user. In production, requests without a valid Clerk token are unauthenticated.
 """
 
 import logging
@@ -10,6 +9,7 @@ import logging
 from fastapi import Depends, Header, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
 from app.db import get_db
@@ -22,7 +22,7 @@ _DEV_CLERK_ID = "dev-anonymous"
 _jwks_client = None
 
 
-def _clerk_configured() -> bool:
+def clerk_configured() -> bool:
     return bool(settings.clerk_jwks_url and settings.clerk_issuer)
 
 
@@ -39,13 +39,18 @@ def _verify_token(token: str) -> dict:
     import jwt
 
     signing_key = _get_jwks_client().get_signing_key_from_jwt(token)
-    return jwt.decode(
+    claims = jwt.decode(
         token,
         signing_key.key,
         algorithms=["RS256"],
         issuer=settings.clerk_issuer,
-        options={"verify_aud": False},
+        # Clerk session tokens carry no "aud"; "azp" below names the requesting origin.
+        options={"verify_aud": False, "require": ["exp", "iss", "sub"]},
     )
+    azp = claims.get("azp")
+    if azp and azp.rstrip("/") != settings.frontend_origin.rstrip("/"):
+        raise jwt.InvalidTokenError(f"token was issued to another origin: {azp}")
+    return claims
 
 
 async def _upsert_user(db: AsyncSession, clerk_id: str, email: str | None = None) -> User:
@@ -64,13 +69,16 @@ async def current_user_optional(
     authorization: str | None = Header(None),
     db: AsyncSession = Depends(get_db),
 ) -> User | None:
-    if not _clerk_configured():
-        return await _upsert_user(db, _DEV_CLERK_ID, "dev@acemock.local")
+    if not clerk_configured():
+        if settings.environment == "development":
+            return await _upsert_user(db, _DEV_CLERK_ID, "dev@acemock.local")
+        return None
     if not authorization or not authorization.lower().startswith("bearer "):
         return None
     token = authorization.split(" ", 1)[1].strip()
     try:
-        claims = _verify_token(token)
+        # The first call per key fetches the JWKS over the network.
+        claims = await run_in_threadpool(_verify_token, token)
     except Exception as exc:  # noqa: BLE001 - any verification failure means unauthenticated
         logger.warning("Clerk token verification failed: %s", exc)
         return None
